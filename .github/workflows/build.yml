@@ -666,3 +666,51 @@ jobs:
           gh release upload "${{ github.ref_name }}" \
             /tmp/rel/release-manifest.json --clobber
           echo "✅ release-manifest.json 已挂到 Release；App 端现在可以验签并自动安装"
+
+  # P2-26：Windows 安装/启动烟测。
+  #
+  # 只在 tag 发布时跑：验证的不只是「flutter build windows 能编译」，
+  # 而是用户下载的 NSIS 包真的能静默安装、安装后的 exe 能启动并保持存活。
+  windows-smoke:
+    needs: [windows]
+    if: startsWith(github.ref, 'refs/tags/') && needs.windows.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download released installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /c/smoke
+          cd /c/smoke
+          gh release download "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" --pattern "*setup.exe" --clobber
+          ls -la
+
+      - name: Silent install and launch smoke
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem C:\smoke\*setup.exe | Select-Object -First 1).FullName
+          if (-not $installer) { throw "找不到 setup.exe" }
+          $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "NSIS 静默安装失败：$($p.ExitCode)" }
+
+          $app = "$env:LOCALAPPDATA\Programs\XingManXia\xingmanxia.exe"
+          if (-not (Test-Path $app)) { throw "安装后找不到 $app" }
+          $size = (Get-Item $app).Length
+          $proc = Start-Process -FilePath $app -PassThru
+          Start-Sleep -Seconds 20
+          if ($proc.HasExited) {
+            throw "应用启动后 20 秒内退出，ExitCode=$($proc.ExitCode)"
+          }
+
+          {
+            "## Windows 安装烟测"
+            ""
+            "- 安装包：$([IO.Path]::GetFileName($installer))"
+            "- 安装路径：$app"
+            "- exe 大小：$size 字节"
+            "- 结果：静默安装成功，启动后存活 20 秒（未提前退出）"
+          } >> $env:GITHUB_STEP_SUMMARY
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

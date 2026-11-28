@@ -221,4 +221,41 @@ void main() {
               '新增裸字号会绕过三风格与后续字体适配');
     });
   });
+
+  group('P2-25 / P2-26 每日契约与 Windows 烟测', () {
+    String read(String p) {
+      try {
+        return File(p).readAsStringSync();
+      } catch (_) {
+        return '';
+      }
+    }
+
+    test('市场与 DSL live 全部进入每日调度', () {
+      final yml = read('.github/workflows/source-health.yml');
+      expect(yml.contains('market-contracts:'), isTrue);
+      for (final f in const [
+        'market_live_index_test.dart',
+        'market_live_comic_sources_test.dart',
+        'market_live_novel_sources_test.dart',
+        'market_live_video_sources_test.dart',
+      ]) {
+        expect(yml.contains(f), isTrue, reason: '$f 没有每日调度');
+      }
+      expect(yml.contains("XM_LIVE: '1'"), isTrue,
+          reason: '市场测试读的是环境变量 XM_LIVE，不是 LIVE_SOURCE_TESTS');
+      expect(yml.contains('跳过不算成功'), isTrue);
+      expect(read('docs/LIVE_TEST_SCHEDULE.md').contains('书面豁免'), isTrue);
+    });
+
+    test('Windows 发布有静默安装与启动烟测，平台承诺已收窄', () {
+      final yml = read('.github/workflows/build.yml');
+      expect(yml.contains('windows-smoke:'), isTrue);
+      expect(yml.contains("ArgumentList '/S'"), isTrue);
+      expect(yml.contains('Start-Sleep -Seconds 20'), isTrue);
+      final readme = read('README.md');
+      expect(readme.contains('正式支持：Windows / Android（含平板）'), isTrue);
+      expect(readme.contains('不做持续发布验证、不承诺可用性'), isTrue);
+    });
+  });
 }

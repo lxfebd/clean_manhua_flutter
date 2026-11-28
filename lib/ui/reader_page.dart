@@ -24,6 +24,7 @@ import 'detail_providers.dart' as detailp;
 import 'responsive.dart';
 import 'style_tokens.dart';
 import 'reader_mode_geometry.dart';
+import 'reader_vertical_layout.dart';
 import 'widgets/reader_settings_sheet.dart';
 import '../sources/comic_source.dart';
 import '../sources/dsl/custom_source_def.dart';
@@ -539,7 +540,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             _pageCtrl?.jumpToPage(targetView);
           });
         } else if (_scrollCtrl != null && _scrollCtrl!.hasClients) {
-          final offset = _indexOffsetCache[target] ?? 0.0;
+          final offset = _verticalLayout.knownOffsetOrNull(target) ?? 0.0;
           _scrollCtrl!.jumpTo(offset);
         }
         _curPage = target;
@@ -731,7 +732,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             if (sc == null || !sc.hasClients) return;
             final target = widget.initialOffset > 0
                 ? widget.initialOffset
-                : (_indexOffsetCache[widget.initialPage] ??
+                : (_verticalLayout.knownOffsetOrNull(widget.initialPage) ??
                     widget.initialPage * 640.0);
             sc.jumpTo(target.clamp(0, sc.position.maxScrollExtent));
           });
@@ -1128,8 +1129,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (_chapterIndex <= 0 || _loading) return;
     final prev = widget.chapters[_chapterIndex - 1];
     _chapterIndex--;
-    _indexOffsetCache.clear();
-    _layoutHeights.clear();
+    _verticalLayout.clear();
     await _openChapter(prev.id, prev.title, startPage: 0);
   }
 
@@ -1654,8 +1654,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           if (_loading) return;
           final i = widget.chapters.indexOf(ch);
           _chapterIndex = i;
-          _indexOffsetCache.clear();
-          _layoutHeights.clear();
+          _verticalLayout.clear();
           _openChapter(ch.id, ch.title);
         },
         dark: true,
@@ -1728,12 +1727,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
   }
 
-  /// 纵向模式下记录每页累积偏移（用于精确跳页，替代固定 560 魔数）。
-  final Map<int, double> _indexOffsetCache = {};
-  final Map<int, double> _layoutHeights = {};
+  /// 纵向模式的高度索引（P2-05）。
+  ///
+  /// 旧实现滚动定位每次 O(n) 扫描、高度回填每次重算全部前缀；
+  /// 现在由该类增量维护前缀和并二分定位。
+  final ReaderVerticalLayout _verticalLayout = ReaderVerticalLayout();
 
   void _scrollToIndex(int i) {
-    final offset = _indexOffsetCache[i] ?? i * 640.0;
+    final offset = _verticalLayout.offsetForIndex(i);
     _scrollCtrl?.animateTo(
       offset,
       duration: const Duration(milliseconds: 300),
@@ -2216,23 +2217,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   // 纵向模式：随滚动更新当前页索引（用于双指缩放的页面定位）
                   final off = _scrollCtrl?.offset ?? 0.0;
                   final visH = MediaQuery.sizeOf(context).height;
-                  var acc = 0.0;
-                  for (var k = 0; k < _layoutHeights.length; k++) {
-                    final h = _layoutHeights[k] ?? 0.0;
-                    acc += h;
-                    // 页顶已滚出视口且本页底仍可见 → 当前页
-                    if (off < acc && off + visH * 0.5 > acc - h) {
-                      final target = k;
-                      if (target != _curPage) {
-                        _curPage = target;
-                        _recordHistory();
-                        _prefetchNextChapter(); // 临近章末时预取下一话
-                        // 视口预载：滚动时按需预取当前页之后若干页字节，
-                        // 与首屏预取互补，长章节持续滚动不断流。
-                        _prefetch(_curPage + 1);
-                      }
-                      break;
-                    }
+                  // P2-05：二分定位，不再每次滚动从第 0 页累加。
+                  final target = _verticalLayout.pageAt(off, visH);
+                  if (target != null && target != _curPage) {
+                    _curPage = target;
+                    _recordHistory();
+                    _prefetchNextChapter(); // 临近章末时预取下一话
+                    // 视口预载：滚动时按需预取当前页之后若干页字节，
+                    // 与首屏预取互补，长章节持续滚动不断流。
+                    _prefetch(_curPage + 1);
                   }
                 }
                 return false;
@@ -2289,10 +2282,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final next = _nextChapter();
     if (next == null) return;
     _chapterIndex++;
-    _indexOffsetCache.clear();
     // 与 _goPrevChapter / _showChapterList 对齐：旧章上报的高度若不清，
     // 新章未回填的高度槽位沿用旧章数值，纵向跳页/续读定位会漂移。
-    _layoutHeights.clear();
+    _verticalLayout.clear();
     await _openChapter(next.id, next.title, startPage: 0);
   }
 
@@ -2300,15 +2292,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   /// 由 _ImageView 通过 onLayout 回调图片加载完成后的高度。
   void _observeLayout(int index, double? height) {
     if (height == null || index < 0) return;
-    _layoutHeights[index] = height;
-    // 重算到最新一段连续已知高度，更新偏移缓存
-    var sum = 0.0;
-    for (var k = 0; k < _layoutHeights.length; k++) {
-      final h = _layoutHeights[k];
-      if (h == null) break;
-      _indexOffsetCache[k] = sum;
-      sum += h;
-    }
+    _verticalLayout.observe(index, height);
   }
 }
 

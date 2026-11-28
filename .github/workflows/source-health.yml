@@ -182,3 +182,115 @@ jobs:
               });
               core.info(`created #${created.data.number}`);
             }
+  # P2-25：市场索引与市场 DSL 源的每日真网契约。
+  #
+  # 这些测试用 `Platform.environment['XM_LIVE']` 而不是
+  # `bool.fromEnvironment('LIVE_SOURCE_TESTS')` 控制跳过，所以必须单独设
+  # env；不能把它们混进上面的 verify_* 命令里就跑。
+  market-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（钉 commit SHA，P1-29）
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2（钉 commit SHA，P1-29）
+        with:
+          channel: stable
+          flutter-version: '3.41.9'
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Run market / DSL live contracts (retry once)
+        id: market
+        env:
+          XM_LIVE: '1'
+        run: |
+          set -u
+          TESTS="test/market_live_index_test.dart test/market_live_comic_sources_test.dart test/market_live_novel_sources_test.dart test/market_live_video_sources_test.dart"
+          LOG=/tmp/market-contracts.log
+          RESULTS=/tmp/market-results.txt
+          : > "$LOG"; : > "$RESULTS"
+          overall=0
+          for attempt in 1 2; do
+            overall=0
+            for f in $TESTS; do
+              one="/tmp/$(basename "$f").$attempt.log"
+              : > "$one"
+              echo "::group::$f（第 $attempt 次）"
+              if flutter test "$f" 2>&1 | tee "$one" >> "$LOG"; then
+                echo "PASS|$f|$(grep -E 'All tests passed|Some tests failed' "$one" | tail -1)" >> "$RESULTS"
+              else
+                overall=1
+                echo "FAIL|$f|$(grep -E 'All tests passed|Some tests failed' "$one" | tail -1)" >> "$RESULTS"
+              fi
+              echo "::endgroup::"
+            done
+            [ "$overall" = "0" ] && break
+            [ "$attempt" = "1" ] && sleep 20
+          done
+
+          {
+            echo "## 市场 / DSL 每日真网契约"
+            echo ""
+            echo "| 文件 | 结果 | 测试计数（原始行） |"
+            echo "|---|---|---|"
+            while IFS='|' read -r result file count; do
+              echo "| $file | $result | $count |"
+            done < "$RESULTS"
+            echo ""
+            echo '口径：`+N` 为真实通过，`~N` 为跳过，`-N` 为失败。'
+            echo '**跳过不算成功**；本 job 设置 XM_LIVE=1 后，live 用例应真实执行。'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RESULTS"
+          if [ "$overall" != "0" ]; then
+            echo "verdict=fail" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "verdict=clean" >> "$GITHUB_OUTPUT"
+
+      - name: Open or refresh market failure issue
+        if: failure() && steps.market.outputs.verdict == 'fail'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7（钉 commit SHA，P1-29）
+        with:
+          script: |
+            const title = '[source-health] 市场 / DSL 每日契约失败';
+            const day = new Date().toISOString().slice(0, 10);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              '市场索引或市场 DSL 源的真实网络契约失败（连续两次）。',
+              '',
+              `- 日期：${day} (UTC)`,
+              `- 运行：${runUrl}`,
+              '',
+              '请查看 market-contracts job 的分文件结果表：',
+              '- market_live_index_test：索引签名、结构、必需源是否还在；',
+              '- market_live_comic/novel/video：市场源的真实列表/详情/章节或播放链。',
+              '',
+              '注意：~N 是跳过，不算真实通过；本 job 已设置 XM_LIVE=1。',
+            ].join('\n');
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'market-health',
+              per_page: 1,
+            });
+            if (existing.data.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.data[0].number,
+                body: `⚠️ 市场/DSL 契约又失败一次（${day}）：${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['market-health', 'bug'],
+              });
+            }
