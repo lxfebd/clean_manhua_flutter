@@ -23,10 +23,17 @@ import 'package:xingmanxia/sources/video_source.dart';
 /// widget 测试。
 void main() {
   final root = p.join('lib', 'ui', 'anime_player_page.dart');
-  final native = p.join('lib', 'ui', 'native_player_page.dart');
 
   String animeSrc() => File(root).readAsStringSync();
-  String nativeSrc() => File(native).readAsStringSync();
+  // P2-08：播放器已拆成 part library；源码审查应覆盖整个库，
+  // 而不是假设所有按钮永远住在主文件里。
+  String nativeSrc() => [
+        'native_player_page.dart',
+        'native_player_controls.dart',
+        'native_player_panels.dart',
+        'native_player_gestures.dart',
+        'native_player_episodes.dart',
+      ].map((f) => File(p.join('lib', 'ui', f)).readAsStringSync()).join('\n');
 
   group('#3 isAdMediaUrl 字节系 CDN', () {
     test('pstatp/topbuzzcdn/capcut 全部命中（字节系广告 CDN）', () {
