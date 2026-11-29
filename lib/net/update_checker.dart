@@ -478,6 +478,13 @@ class UpdateChecker {
       final m = a as Map<String, dynamic>;
       final name = m['name'] as String? ?? '';
       if (!name.contains(platformKey)) continue;
+      // P2-27 之后 Release 还挂 SHA256SUMS.windows / BUILD_INFO.windows.txt。
+      // Windows 兜底绝不能把这些文本文件当安装包；只接受真正的 exe/zip。
+      if (platformKey == 'windows' &&
+          !name.endsWith('.exe') &&
+          !name.endsWith('.zip')) {
+        continue;
+      }
       final url = m['browser_download_url'] as String? ?? '';
       if (url.isEmpty) continue;
       final asset = UpdateAsset(name, url);

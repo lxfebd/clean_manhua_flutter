@@ -14,16 +14,16 @@
 ;   手动安装  xingmanxia-windows-1.5.0-setup.exe
 ;             （带向导，用户可选目录，装完自动启动）
 ;   静默更新  xingmanxia-windows-1.5.0-setup.exe /S /D="J:\xingmanxia-windows-1.4.0"
-;             （app 内「更新」用，无界面；/D 指向 app 当前运行的目录，原地覆盖升级）
+;             （CI 烟测/运维用；app 内更新改用可见向导，避免用户以为没反应）
 ;
 ; 关键设计：
-;   - RequestExecutionLevel user —— 默认装到用户目录，静默更新不会被 UAC 卡住
+;   - RequestExecutionLevel user —— 默认装到用户目录，不被 UAC 卡住
 ;   - 卸载不碰用户数据：书架/设置在 %LOCALAPPDATA%\com.xingmanxia.app，
 ;     与安装目录完全独立，卸载只删本目录内的运行时文件
 ;   - Section -Post 总是 Exec 新版 exe：静默更新时 app 先退出 → installer 覆盖 →
 ;     自动拉起新版，全程用户无感；手动安装时也在 Finish 页后自动启动
-;   - 静默模式先 RMDir 再 File：Flutter 升级可能删除某些 dll，原地覆盖会留下
-;     废弃文件；清掉再拷是干净升级。手动模式绝不清理（用户可能选了别的目录）
+;   - 静默模式用 .new/.old 原子目录切换：新版先完整落盘再替换，
+;     失败保留旧版；手动模式不清理（用户可能选了别的目录）
 ; ============================================================
 
 ; ---- 压缩：必须在任何产生数据的命令（含 MUI 页面宏）之前 ----------------
@@ -62,6 +62,7 @@ OutFile "xingmanxia-windows-${APP_VERSION}-setup.exe"
 ; 用户级安装目录，无需管理员权限，静默更新不会被 UAC 卡住
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_DIR}"
 RequestExecutionLevel user
+Unicode true
 SetOverwrite on
 
 ; ---- 安装 ----------------------------------------------------------------
@@ -90,6 +91,11 @@ Section "Install"
 
     ; 把旧安装目录改名为 .old 留作备份。目录改名若失败 → 旧 exe 仍被占用，
     ; 说明旧进程还没真正退出；此时不动任何东西、保留旧版。
+    ;
+    ; 但「首次安装/旧目录不存在」不是错误：直接跳过备份。
+    ; 旧实现无条件 Rename，在干净机器或 CI 烟测目录里会把新版暂存留下，
+    ; 并弹一句「应用仍在后台运行」——实际上根本没有旧应用。
+    IfFileExists "$INSTDIR\*.*" 0 f2_old_moved
     Rename "$INSTDIR" "$INSTDIR.old"
     IfErrors 0 f2_old_moved
       MessageBox MB_OK|MB_ICONSTOP "升级失败：应用仍在后台运行，请关闭后可重试。当前版本已保留。"

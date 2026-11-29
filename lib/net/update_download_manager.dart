@@ -301,10 +301,9 @@ class UpdateDownloadManager {
       // 中段字节，直接追加会让新文件以错误偏移开头，必须让下一个镜像从头下。
       final cr = res.headers.value('content-range');
       final crStart = cr != null ? _contentRangeStart(cr) : -1;
-      if (res.statusCode == 206 &&
-          crStart >= 0 &&
-          received > 0 &&
-          crStart != received) {
+      // 206 但缺失 Content-Range 也不能放行：没有起始字节就无法证明
+      // 服务器给的是从 received 开始的中段，盲目追加会拼出损坏安装包。
+      if (res.statusCode == 206 && received > 0 && crStart != received) {
         if (file.existsSync()) await file.delete();
         throw Exception('续传位置与本地文件不一致，重新下载 ($label)');
       }
@@ -420,7 +419,7 @@ class UpdateDownloadManager {
 
   Future<void> _notifyDone() => UpdateNotifier.notifyResult(
     title: '更新下载完成',
-    text: '点击安装新版本',
+    text: Platform.isWindows ? '即将打开安装页面，请按提示完成安装' : '点击安装新版本',
     error: false,
     path: _downloadedPath ?? '',
   );
@@ -463,15 +462,15 @@ class UpdateDownloadManager {
     }
   }
 
-  /// Windows NSIS 静默自动升级：启动安装器 → 等它起来 → 退出自身 → 安装器接管。
+  /// Windows 打开可见的 NSIS 安装页面：启动安装器 → 退出自身 → 用户按提示安装。
   ///
-  /// NSIS 参数约定：/S 静默模式，/D= 指定安装目录且必须是最后一个参数、
-  /// 不能带引号。安装目标用当前运行 exe 所在目录 —— 与已安装位置一致，
-  /// 升级是原地覆盖；安装器内部先 Sleep 等待进程退出释放文件锁，再 RMDir
-  /// 清掉旧文件，File /r 拷入新版，最后 Section -Post 自动 Exec 新版 exe。
+  /// 旧实现用 `/S` 静默安装，用户下载完成后看不到任何安装页面；一旦安装器
+  /// 被 SmartScreen/杀毒软件拦截或参数出错，表现就是「26MB 下完了，然后没了」。
+  /// 现在明确展示安装 UI：用户可以看见进度、目标目录和失败原因。
   ///
-  /// 本方法不 await 安装器/退出流程：启动后立即返回，安装与重启由 NSIS
-  /// 脚本在后台完成（这是「全自动」的关键 —— 用户全程无感）。
+  /// `/D=` 指定当前 exe 所在目录作为默认安装位置且必须是最后一个参数。
+  /// 应用会在安装器启动后退出，避免覆盖安装时旧 exe 仍被占用。若用户取消
+  /// 安装，旧版本仍保留，可以重新打开。
   void _triggerWindowsInstall() {
     final installer = _downloadedPath;
     if (installer == null) return;
@@ -486,27 +485,44 @@ class UpdateDownloadManager {
     _triggerWindowsInstallAsync(installer, exeDir);
   }
 
+  /// Windows 安装器参数：只指定默认目录，**绝不传 /S**。
+  @visibleForTesting
+  static List<String> windowsInstallerArgs(String exeDir) => ['/D=$exeDir'];
+
   Future<void> _triggerWindowsInstallAsync(
     String installer,
     String exeDir,
   ) async {
     try {
-      // 直接启动 NSIS 安装器（不经 cmd/shell，避免引号与 /D 末位被改写）。
-      // Windows 子进程默认不受父进程退出影响，因此 fire-and-forget，
-      // 不 await 退出，安装与重启交给 NSIS 脚本。
-      await Process.start(installer, ['/S', '/D=$exeDir']);
+      // 直接启动可见的 NSIS 安装器（不经 cmd/shell，避免引号与 /D 末位被改写）。
+      // 不传 /S：安装页面、进度与错误必须让用户看见。
+      final process = await Process.start(
+        installer,
+        windowsInstallerArgs(exeDir),
+      );
+      // 若安装器在 1 秒内就退出，通常是 SmartScreen/杀毒拦截、参数错误或
+      // 安装包损坏。旧实现此时仍直接退出 App，用户只会觉得「什么都没发生」。
+      final earlyExit = await Future.any<int?>([
+        process.exitCode,
+        Future<void>.delayed(const Duration(seconds: 1)).then<int?>((_) => null),
+      ]);
+      if (earlyExit != null) {
+        _state = UpdateDownloadState(
+          error: '安装器未能打开（退出码 $earlyExit）。'
+              '可到下载目录双击安装包，或允许 Windows 运行此应用后重试',
+        );
+        _stateCtrl.add(_state);
+        _notifyInstall(installer);
+        return;
+      }
     } catch (e) {
       _state = UpdateDownloadState(error: '安装器启动失败：$e（可双击安装包手动安装）');
       _stateCtrl.add(_state);
       _notifyInstall(installer);
       return;
     }
-    // 等安装器真正起来（进程探测免初始化），再退出自身；
-    // 过早退出会让 cmd 的 start 失去父进程。
-    await Future<void>.delayed(const Duration(seconds: 1));
-    // 落盘待写队列，避免退出时丢数据。
+    // 安装页面已经存活：落盘待写队列后退出自身，避免旧 exe 占用安装目录。
     await LocalStore.flushAll();
-    // 退出自身 → NSIS Sleep 等待文件锁释放 → RMDir/File 覆盖 → Exec 新版。
     await UpdateChecker.quit();
   }
 
