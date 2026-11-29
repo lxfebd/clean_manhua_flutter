@@ -37,31 +37,23 @@ void main() {
         expect(find.byIcon(Icons.arrow_back_ios_new_rounded),
             findsAny);
 
-        // 三个操作的可达性：窄屏走「更多」菜单，宽屏是三个按钮。
-        if (w < 600) {
-          expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget,
-              reason: '窄屏应收纳进「更多」菜单');
-          // 菜单项展开后必须包含三个操作。用定时 pump 而非 pumpAndSettle——
-          // 页面有常驻动画/计时器，settle 永不返回（测试环境问题，非产品 bug）。
-          await tester.tap(find.byIcon(Icons.more_horiz_rounded));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 400));
-          // 注意：条目是 PopupMenuItem<String>，byType(PopupMenuItem) 只会
-          // 匹配 <dynamic>，必须用谓词匹配任意泛型参数。
-          final items = find.byWidgetPredicate((w) => w is PopupMenuItem);
-          expect(items, findsNWidgets(4),
-              reason: '「更多」菜单必须容纳 自定义源/源市场/源授权登记/恢复默认 四项');
-          expect(find.text('自定义源'), findsWidgets);
-          expect(find.text('源市场'), findsWidgets);
-          expect(find.text('源授权登记'), findsWidgets);
-          expect(find.text('恢复默认'), findsWidgets);
-          expect(tester.takeException(), isNull, reason: '菜单展开不应抛异常');
-        } else {
-          expect(find.text('自定义源'), findsOneWidget);
-          expect(find.text('源市场'), findsOneWidget);
-          expect(find.text('源授权登记'), findsOneWidget);
-          expect(find.text('恢复默认'), findsOneWidget);
-        }
+        // P2-24：所有宽度都把高级操作收进同一个菜单。
+        // 宽屏不再把 DSL/市场/恢复默认摊在首屏，避免新手以为「先修源」。
+        expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget);
+        expect(find.text('当前数据源'), findsOneWidget,
+            reason: '首屏必须先回答「当前用哪个源」');
+        // 用定时 pump 而非 pumpAndSettle——页面有常驻动画/计时器。
+        await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final items = find.byWidgetPredicate((w) => w is PopupMenuItem);
+        expect(items, findsNWidgets(4),
+            reason: '高级菜单必须保留 自定义源/源市场/源授权登记/恢复默认');
+        expect(find.text('自定义源'), findsWidgets);
+        expect(find.text('源市场'), findsWidgets);
+        expect(find.text('源授权登记'), findsWidgets);
+        expect(find.text('恢复默认'), findsWidgets);
+        expect(tester.takeException(), isNull, reason: '菜单展开不应抛异常');
       });
     }
   });

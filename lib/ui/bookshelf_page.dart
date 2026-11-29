@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'dart:io';
 
 import 'bookshelf_providers.dart';
+import 'bookshelf_filter.dart';
 import 'detail_providers.dart' show comicInShelfProvider;
 import '../net/bookshelf_store.dart';
 import '../net/error_logger.dart';
@@ -23,6 +24,7 @@ import 'responsive.dart';
 import 'tokens.dart';
 import 'widgets/app_toast.dart';
 import 'widgets/cached_image.dart';
+import 'widgets/debounced_search_field.dart';
 import 'widgets/motion.dart';
 import 'widgets/squircle.dart';
 import 'style_scope.dart';
@@ -142,16 +144,12 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
   String? _folderFilter;
   List<Map<String, dynamic>> _folders = [];
   // 收藏 Tab 内搜索 + 筛选 + 排序。
-  final _searchCtrl = TextEditingController();
   String _searchQuery = '';
   // 书签 Tab 搜索（独立于收藏 Tab 搜索，各自持有输入态）。
-  final _bookmarkFilterCtrl = TextEditingController();
   String _bookmarkFilter = '';
   // 动漫记录 Tab 搜索（番剧多了按标题定位；独立持有输入态）。
-  final _videoFilterCtrl = TextEditingController();
   String _videoFilter = '';
   // 最近阅读 Tab 搜索（独立持有输入态；对齐其它 Tab 搜索框）。
-  final _recentFilterCtrl = TextEditingController();
   String _recentFilter = '';
   String? _statusFilter;
   List<String> _allStatuses = [];
@@ -306,10 +304,6 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
   void dispose() {
     // 解除全局更新回调，避免页面销毁后仍被后台检查触发（context 已失效）。
     ShelfUpdater.instance.onUpdatesFound = null;
-    _searchCtrl.dispose();
-    _bookmarkFilterCtrl.dispose();
-    _videoFilterCtrl.dispose();
-    _recentFilterCtrl.dispose();
     super.dispose();
   }
 
@@ -323,47 +317,17 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     return seen;
   }
 
-  /// 统一过滤管线：分类 + 标签 + 搜索 + 状态筛选 + 排序，结果写入 [_filtered]。
+  /// 统一过滤管线：计算逻辑在 [filterShelfItems]，页面只负责存状态。
   void _applyFilters() {
-    final q = _searchQuery.trim().toLowerCase();
-    var out = _items.where((d) {
-      final sid = d.sourceId ?? BookshelfStore.sourceIdOf(d.id) ?? '';
-      // 分类过滤：选中「全部」或未选时不过滤；进分类后只看该分类的书。
-      if (_folderFilter != null && _folderFilter != BookshelfStore.allFolderId) {
-        if (BookshelfStore.folderIdOf(sid, d.id) != _folderFilter) {
-          return false;
-        }
-      }
-      if (_tagFilter != null) {
-        if (!BookshelfStore.tagsOf(sid, d.id).contains(_tagFilter)) {
-          return false;
-        }
-      }
-      if (_statusFilter != null && (d.status ?? '') != _statusFilter) {
-        return false;
-      }
-      if (q.isNotEmpty) {
-        final name = d.name.toLowerCase();
-        final author = (d.author ?? '').toLowerCase();
-        if (!name.contains(q) && !author.contains(q)) return false;
-      }
-      return true;
-    }).toList();
-
-    // 排序：各 case 必须 break，否则 case 1/2 会贯穿执行（历史 bug）。
-    switch (_sortMode) {
-      case 1:
-        out.sort((a, b) =>
-            BookshelfStore.addedAtOf(b).compareTo(BookshelfStore.addedAtOf(a)));
-        break;
-      case 2:
-        out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-        break;
-      default:
-        out.sort((a, b) => BookshelfStore.updateTimeOf(b, _recent)
-            .compareTo(BookshelfStore.updateTimeOf(a, _recent)));
-    }
-    _filtered = out;
+    _filtered = filterShelfItems(
+      items: _items,
+      recent: _recent,
+      query: _searchQuery,
+      folderFilter: _folderFilter,
+      tagFilter: _tagFilter,
+      statusFilter: _statusFilter,
+      sortMode: _sortMode,
+    );
   }
 
   /// 搜索/筛选/排序任一变化时调用（需要 setState 刷新 UI）。
@@ -746,40 +710,9 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
 
   /// 最近阅读搜索框（镜像书签/下载 Tab 搜索框样式；本地内存过滤）。
   Widget _buildRecentSearchField(ColorScheme scheme) {
-    return TextField(
-      controller: _recentFilterCtrl,
+    return DebouncedSearchField(
+      hintText: '搜索最近阅读（书名 / 章节）',
       onChanged: (v) => setState(() => _recentFilter = v),
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: '搜索最近阅读（书名 / 章节）',
-        hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface.withValues(alpha: 0.4),
-        ),
-        prefixIcon: Icon(
-          Icons.search_rounded,
-          size: 18,
-          color: scheme.onSurface.withValues(alpha: 0.5),
-        ),
-        suffixIcon: _recentFilter.isEmpty
-            ? null
-            : IconButton(
-                tooltip: '清除',
-                icon: const Icon(Icons.close_rounded, size: 16),
-                onPressed: () {
-                  _recentFilterCtrl.clear();
-                  setState(() => _recentFilter = '');
-                },
-              ),
-        filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(R.control),
-          borderSide: BorderSide.none,
-        ),
-      ),
     );
   }
 
@@ -894,40 +827,9 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
 
   /// 动漫记录 Tab 搜索框（镜像书签/下载 Tab 搜索框样式；本地内存过滤）。
   Widget _buildVideoSearchField(ColorScheme scheme) {
-    return TextField(
-      controller: _videoFilterCtrl,
+    return DebouncedSearchField(
+      hintText: '搜索动漫记录（片名）',
       onChanged: (v) => setState(() => _videoFilter = v),
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: '搜索动漫记录（片名）',
-        hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface.withValues(alpha: 0.4),
-        ),
-        prefixIcon: Icon(
-          Icons.search_rounded,
-          size: 18,
-          color: scheme.onSurface.withValues(alpha: 0.5),
-        ),
-        suffixIcon: _videoFilter.isEmpty
-            ? null
-            : IconButton(
-                tooltip: '清除',
-                icon: const Icon(Icons.close_rounded, size: 16),
-                onPressed: () {
-                  _videoFilterCtrl.clear();
-                  setState(() => _videoFilter = '');
-                },
-              ),
-        filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(R.control),
-          borderSide: BorderSide.none,
-        ),
-      ),
     );
   }
 
@@ -1123,40 +1025,9 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
 
   /// 书签 Tab 搜索框（镜像下载 Tab 搜索框样式；本地内存过滤）。
   Widget _buildBookmarkSearchField(ColorScheme scheme) {
-    return TextField(
-      controller: _bookmarkFilterCtrl,
+    return DebouncedSearchField(
+      hintText: '搜索书签（书名 / 章节）',
       onChanged: (v) => setState(() => _bookmarkFilter = v),
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: '搜索书签（书名 / 章节）',
-        hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: scheme.onSurface.withValues(alpha: 0.4),
-        ),
-        prefixIcon: Icon(
-          Icons.search_rounded,
-          size: 18,
-          color: scheme.onSurface.withValues(alpha: 0.5),
-        ),
-        suffixIcon: _bookmarkFilter.isEmpty
-            ? null
-            : IconButton(
-                tooltip: '清除',
-                icon: const Icon(Icons.close_rounded, size: 16),
-                onPressed: () {
-                  _bookmarkFilterCtrl.clear();
-                  setState(() => _bookmarkFilter = '');
-                },
-              ),
-        filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(R.control),
-          borderSide: BorderSide.none,
-        ),
-      ),
     );
   }
 
@@ -2769,7 +2640,6 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
   // ─── 收藏筛选栏（搜索 + 标签/状态 + 排序） ─────────────────────────────
 
   Widget _shelfFilterBar() {
-    final scheme = Theme.of(context).colorScheme;
     final pad = Responsive.pagePadding(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2778,48 +2648,12 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
           padding: EdgeInsets.fromLTRB(pad, 4, pad, 0),
           child: SizedBox(
             height: 38,
-            child: TextField(
-              controller: _searchCtrl,
+            child: DebouncedSearchField(
+              hintText: '搜索收藏（标题 / 作者）',
               onChanged: (v) {
                 _searchQuery = v;
                 _onFilterChanged();
               },
-              style: Theme.of(context).textTheme.bodyMedium,
-              decoration: InputDecoration(
-                hintText: '搜索收藏（标题 / 作者）',
-                prefixIcon:
-                    const Icon(Icons.search_rounded, size: 18),
-                suffixIcon: _searchQuery.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清空搜索',
-                        icon: const Icon(Icons.clear_rounded, size: 16),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          _searchQuery = '';
-                          _onFilterChanged();
-                        },
-                      ),
-                isDense: true,
-                filled: true,
-                fillColor: scheme.surface,
-                contentPadding:
-                    const EdgeInsets.symmetric(vertical: 8),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(R.pill),
-                  borderSide: BorderSide(
-                      color: scheme.onSurface.withValues(alpha: 0.08)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(R.pill),
-                  borderSide: BorderSide(
-                      color: scheme.onSurface.withValues(alpha: 0.08)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(R.pill),
-                  borderSide: BorderSide(color: scheme.primary, width: 1.2),
-                ),
-              ),
             ),
           ),
         ),

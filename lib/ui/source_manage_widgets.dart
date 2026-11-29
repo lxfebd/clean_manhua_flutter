@@ -1,5 +1,67 @@
 part of 'source_manage_page.dart';
 
+/// P2-24：新手先看到「当前用什么源、是否可用、怎么换」，
+/// 而不是先读一段「引擎代码 + 配置」的实现课。
+class _CurrentSourceCard extends StatelessWidget {
+  final VoidCallback onSwitch;
+  const _CurrentSourceCard({required this.onSwitch});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final current = SourceManager.current;
+    return ValueListenableBuilder<int>(
+      valueListenable: SourceHealthMonitor.instance.revision,
+      builder: (_, __, ___) {
+        final health = SourceHealthMonitor.instance.healthOf(current.id);
+        final status = health == null
+            ? '尚未检测'
+            : health.reachable
+                ? health.scoreLabel
+                : '当前不可达，可尝试换源';
+        return Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            borderRadius: BorderRadius.circular(
+              StyleTokens.cardRadiusOr(context, 14),
+            ),
+            border: Border.all(color: scheme.primary.withValues(alpha: 0.18)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.public_rounded, color: scheme.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('当前数据源',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant)),
+                    Text(current.name,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700)),
+                    Text(status,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant)),
+                  ],
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onSwitch,
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: const Text('换源'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+
 class _SourceCard extends StatelessWidget {
   final SourceConfig cfg;
   final bool busy;

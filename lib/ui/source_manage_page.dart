@@ -224,81 +224,29 @@ class _SourceManagePageState extends State<SourceManagePage> {
                                 ),
                           ),
                         ),
-                        if (Responsive.widthOf(context) <
-                            Responsive.compactBreakpoint)
-                          PopupMenuButton<String>(
-                            tooltip: '更多操作',
-                            icon: Icon(Icons.more_horiz_rounded,
-                                size: 20, color: theme.colorScheme.primary),
-                            onSelected: (v) {
-                              switch (v) {
-                                case 'custom':
-                                  _openCustomSources();
-                                case 'market':
-                                  _openMarket();
-                                case 'registry':
-                                  _openRegistry();
-                                case 'reset':
-                                  _resetAll();
-                              }
-                            },
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                value: 'custom',
-                                child: Text('自定义源'),
-                              ),
-                              PopupMenuItem(
-                                value: 'market',
-                                child: Text('源市场'),
-                              ),
-                              PopupMenuItem(
-                                value: 'registry',
-                                child: Text('源授权登记'),
-                              ),
-                              PopupMenuItem(
-                                value: 'reset',
-                                child: Text('恢复默认'),
-                              ),
-                            ],
-                          )
-                        else ...[
-                          TextButton.icon(
-                            onPressed: _openCustomSources,
-                            icon: const Icon(Icons.extension_rounded, size: 16),
-                            label: const Text('自定义源'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          TextButton.icon(
-                            onPressed: _openMarket,
-                            icon: const Icon(Icons.storefront_rounded, size: 16),
-                            label: const Text('源市场'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          TextButton.icon(
-                            onPressed: _openRegistry,
-                            icon: const Icon(Icons.verified_user_outlined,
-                                size: 16),
-                            label: const Text('源授权登记'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.colorScheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          TextButton.icon(
-                            onPressed: _resetAll,
-                            icon: const Icon(Icons.restart_alt_rounded, size: 16),
-                            label: const Text('恢复默认'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.colorScheme.primary,
-                            ),
-                          ),
-                        ],
+                        PopupMenuButton<String>(
+                          tooltip: '高级',
+                          icon: Icon(Icons.more_horiz_rounded,
+                              size: 20, color: theme.colorScheme.primary),
+                          onSelected: (v) {
+                            switch (v) {
+                              case 'custom':
+                                _openCustomSources();
+                              case 'market':
+                                _openMarket();
+                              case 'registry':
+                                _openRegistry();
+                              case 'reset':
+                                _resetAll();
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'custom', child: Text('自定义源')),
+                            PopupMenuItem(value: 'market', child: Text('源市场')),
+                            PopupMenuItem(value: 'registry', child: Text('源授权登记')),
+                            PopupMenuItem(value: 'reset', child: Text('恢复默认')),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -310,7 +258,7 @@ class _SourceManagePageState extends State<SourceManagePage> {
                       8,
                     ),
                     child: Text(
-                      '源 = 引擎代码（随版本）+ 此配置（可改，免发版）。域名失效时在此替换即可。',
+                      '一般不用修改这里。先看当前源是否能用；连不上时再换源，高级设置放在右上角。',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurface.withValues(
                           alpha: 0.55,
@@ -318,6 +266,13 @@ class _SourceManagePageState extends State<SourceManagePage> {
                       ),
                     ),
                   ),
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: Responsive.pagePadding(context),
+                    ),
+                    child: _CurrentSourceCard(onSwitch: _showSourceSwitcher),
+                  ),
+                  const SizedBox(height: 8),
                   Expanded(child: _buildList(theme)),
                 ],
               ),
@@ -326,6 +281,38 @@ class _SourceManagePageState extends State<SourceManagePage> {
         ),
       ),
     );
+  }
+
+  /// 新手动线：先选「用哪个源」，域名/DSL 这些高级配置不挡路。
+  Future<void> _showSourceSwitcher() async {
+    final current = SourceManager.current;
+    final sources = SourceManager.sources;
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: sources.length,
+          itemBuilder: (_, i) => ListTile(
+            leading: Icon(
+              sources[i].id == current.id
+                  ? Icons.check_circle_rounded
+                  : Icons.public_rounded,
+            ),
+            title: Text(sources[i].name),
+            subtitle: Text(sources[i].id == current.id ? '当前使用' : '点击切换'),
+            onTap: () => Navigator.pop(ctx, i),
+          ),
+        ),
+      ),
+    );
+    if (selected == null) return;
+    SourceManager.switchTo(selected);
+    if (mounted) {
+      setState(() {});
+      AppToast.info(context, '已切换到 ${SourceManager.current.name}');
+    }
   }
 
   Widget _buildList(ThemeData theme) {
