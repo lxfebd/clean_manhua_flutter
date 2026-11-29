@@ -20,6 +20,7 @@ import 'tokens.dart';
 import 'widgets/cached_image.dart';
 import 'widgets/app_toast.dart';
 import 'widgets/tap_target.dart';
+import 'work_aggregator.dart';
 import 'widgets/motion.dart';
 import 'widgets/state_view.dart';
 import 'keyboard_shortcuts.dart';
@@ -40,6 +41,8 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
   /// 结果类型过滤：all = 全部，comic = 只看漫画，novel = 只看小说。
   /// 仅过滤展示，不影响已拉取的数据与「加载更多」。
   String _typeFilter = 'all';
+  /// P2-22：可选的按作品聚合视图（默认关，保留按源浏览）。
+  bool _aggregateByWork = false;
   bool _loading = true;
   String? _error; // 搜索失败原因（非空时展示错误态并提供重试）
   bool _loadingMore = false; // 正在加载下一页
@@ -611,6 +614,8 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
     final hasComic = _results.any((r) => !r.isNovel && !r.isVideo);
     final hasNovel = _results.any((r) => r.isNovel);
     final hasVideo = _results.any((r) => r.isVideo);
+    final workGroups = _aggregateByWork ? aggregateSearchResults(visible) : <WorkGroup>[];
+    final resultCount = _aggregateByWork ? workGroups.length : visible.length;
     return ListView.builder(
       controller: _listCtrl,
       padding: EdgeInsets.fromLTRB(
@@ -619,7 +624,7 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
         Responsive.pagePadding(context),
         (Responsive.isTablet(context) ? 24 : 110),
       ),
-      itemCount: visible.length + (_failedCount > 0 ? 1 : 0) + 2,
+      itemCount: resultCount + (_failedCount > 0 ? 1 : 0) + 2,
       itemBuilder: (_, i) {
         if (i == 0) {
           // 过滤条：三种类型选择，空类型自动禁用（无对应源产出）。
@@ -654,12 +659,18 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
                   enabled: hasVideo,
                   onTap: () => setState(() => _typeFilter = 'video'),
                 ),
+                const Spacer(),
+                _FilterChipBtn(
+                  label: '按作品聚合',
+                  active: _aggregateByWork,
+                  onTap: () => setState(() => _aggregateByWork = !_aggregateByWork),
+                ),
               ],
             ),
           );
         }
         // 过滤后无该类型结果：提示切回全部（懒 Sliver 不会 build 的空白区）。
-        if (visible.isEmpty && i == 1) {
+        if (resultCount == 0 && i == 1) {
           return Padding(
             padding: const EdgeInsets.only(top: 24),
             child: Center(
@@ -673,11 +684,30 @@ class _UnifiedSearchPageState extends ConsumerState<UnifiedSearchPage> {
           );
         }
         final listIdx = i - 1;
-        if (_failedCount > 0 && listIdx == visible.length) {
+        if (_failedCount > 0 && listIdx == resultCount) {
           return _buildFailedHint(scheme);
         }
-        if (listIdx >= visible.length) {
+        if (listIdx >= resultCount) {
           return _buildListFooter();
+        }
+        if (_aggregateByWork) {
+          final group = workGroups[listIdx];
+          return _WorkResultGroup(
+            group: group,
+            onSelect: (candidate) {
+              final r = candidate.result;
+              final item = candidate.item;
+              if (r.isVideo) {
+                _openVideoDetail(r.videoSource!, item);
+              } else if (r.isNovel) {
+                _openNovelDetail(r.sourceId, item);
+              } else if (compactCards) {
+                _openDetail(r.source!, item);
+              } else {
+                _select(r.source!, item);
+              }
+            },
+          );
         }
         final r = visible[listIdx];
         return _SourceResultGroup(

@@ -5,31 +5,48 @@ import 'package:flutter/foundation.dart';
 import '../net/local_store.dart';
 import '../models/comic_item.dart';
 import '../sources/source_manager.dart';
+import 'recommendation_feedback_store.dart';
 
-/// 推荐条目：作品 + 命中理由。
+/// 推荐条目：作品 + 命中理由 + 媒介类型。
 class RecommendItem {
   final String sourceId;
   final ComicItem item;
   final String reason;
   final double score;
-  const RecommendItem(this.sourceId, this.item, this.reason, this.score);
+
+  /// comic / video / novel。默认 comic，兼容旧调用方。
+  final String media;
+  const RecommendItem(
+    this.sourceId,
+    this.item,
+    this.reason,
+    this.score, {
+    this.media = 'comic',
+  });
+}
+
+/// 推荐媒介过滤（P2-23）。
+enum RecommendationMedia { all, comic, video, novel }
+
+class _SearchTarget {
+  final String id;
+  final String name;
+  final String media;
+  final Future<List<ComicItem>> Function(String keyword) search;
+  final Future<List<ComicItem>> Function()? ranking;
+  const _SearchTarget(this.id, this.name, this.media, this.search, this.ranking);
 }
 
 /// 本地智能推荐：纯规则、全本地计算、不上传任何数据。
 ///
-/// 算法（批次 C「本地推荐」实现）：
-/// 1. 聚合阅读历史，按作者统计阅读次数（历史条目里 author 字段）；
-/// 2. 对排前 N 的作者，跨「启用中的漫画源」搜索该作者（复用 ComicSource.search）；
-/// 3. 过滤已是书架/历史的作品；按「作者热度 × 作品热度」排序取 Top K。
-///
-/// 无模型、无网络上传；搜索本身走各源接口（同用户手动搜索一致）。
+/// P2-23：支持媒介过滤与可撤销负反馈。关闭推荐后，入口直接返回，
+/// **不会发起任何推荐搜索**；行为数据仍只在本机。
 class LocalRecommender {
   LocalRecommender._();
 
   static const int _maxAuthors = 3;
   static const int _maxResults = 12;
 
-  /// 从历史记录聚合出「作者 → 阅读次数」（按 timestamp 去重同作品）。
   @visibleForTesting
   static Map<String, int> authorCounts(List<HistoryEntry> history) {
     final counts = <String, int>{};
@@ -37,54 +54,79 @@ class LocalRecommender {
     for (final h in history) {
       final author = h.book.author.trim();
       if (author.isEmpty) continue;
-      if (!seen.add(h.book.key)) continue; // 同作品只计一次
+      if (!seen.add(h.book.key)) continue;
       counts[author] = (counts[author] ?? 0) + 1;
     }
     return counts;
   }
 
-  /// 跨启用源搜索作者名，聚合结果（去重按 sourceId/id）。
+  static Future<List<_SearchTarget>> _targets(RecommendationMedia media) async {
+    final out = <_SearchTarget>[];
+    if (media == RecommendationMedia.all || media == RecommendationMedia.comic) {
+      for (final s in await SourceManager.enabledSources()) {
+        out.add(_SearchTarget(
+            s.id, s.name, 'comic', (q) => s.search(q, 1), () => s.rank(1)));
+      }
+    }
+    if (media == RecommendationMedia.all || media == RecommendationMedia.novel) {
+      for (final s in await SourceManager.enabledNovelSources()) {
+        out.add(_SearchTarget(
+            s.id, s.name, 'novel', (q) => s.search(q, 1), () => s.rank(1)));
+      }
+    }
+    if (media == RecommendationMedia.all || media == RecommendationMedia.video) {
+      for (final s in await SourceManager.enabledVideoSources()) {
+        out.add(_SearchTarget(s.id, s.name, 'video', (q) => s.search(q, 1),
+            () => s.listByCategory('', 1)));
+      }
+    }
+    return out;
+  }
+
   static Future<List<RecommendItem>> recommend({
     List<HistoryEntry>? history,
     int max = _maxResults,
+    RecommendationMedia media = RecommendationMedia.all,
   }) async {
+    // 开关必须在读取源列表/发起搜索之前判断：关闭后不能后台偷偷搜。
+    if (!await RecommendationFeedbackStore.isEnabled()) return const [];
+    final blockedAuthors = await RecommendationFeedbackStore.blockedAuthors();
+    final blockedWorks = await RecommendationFeedbackStore.blockedWorks();
+
     final h = history ?? await LocalStore.history();
-    final counts = authorCounts(h);
+    final counts = authorCounts(h)..removeWhere((a, _) => blockedAuthors.contains(a));
     if (counts.isEmpty) return const [];
 
     final topAuthors = counts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final authorList = topAuthors.take(_maxAuthors).map((e) => e.key).toList();
 
-    final sources = await SourceManager.enabledSources();
+    final sources = await _targets(media);
     final seenKeys = h.map((e) => e.book.key).toSet();
 
     final found = <String, RecommendItem>{};
-    // 逐作者搜索（顺序执行，避免并发打爆源站；受各源自身限流约束）。
     for (final author in authorList) {
       for (final src in sources) {
         try {
-          final items = await src
-              .search(author, 1)
-              .timeout(const Duration(seconds: 8));
+          final items =
+              await src.search(author).timeout(const Duration(seconds: 8));
           for (final it in items) {
             final key = '${src.id}/${it.id}';
-            // 已读/已藏（历史记录 key = '$sourceId/$comicId'）
-            if (seenKeys.contains(key)) continue;
+            if (seenKeys.contains(key) || blockedWorks.contains(key)) continue;
+            if (blockedAuthors.contains((it.author ?? '').trim())) continue;
             if (found.containsKey(key)) continue;
-            // 命中度：作者完全一致 > 名称包含作者名
-            final authorHit =
-                (it.author ?? '').trim() == author ? 1.0 : 0.5;
+            final authorHit = (it.author ?? '').trim() == author ? 1.0 : 0.5;
             final score = counts[author]! * 10 + authorHit;
             found[key] = RecommendItem(
               src.id,
               it,
               '因为你看过 $author 的作品',
               score,
+              media: src.media,
             );
           }
         } catch (_) {
-          // 单源失败跳过（源超时/反爬），不阻塞推荐
+          // 单源失败跳过（源超时/反爬），不阻塞推荐。
         }
       }
     }
@@ -94,17 +136,28 @@ class LocalRecommender {
     return out.take(max).toList();
   }
 
-  /// 冷启动兜底：历史里没有作者信息时，从启用源拉取榜单 TopN 作为推荐
-  /// （仍全本地计算，仅请求各源榜单接口）。
-  static Future<List<RecommendItem>> fallbackRanking({int max = 8}) async {
-    final sources = await SourceManager.enabledSources();
+  /// 冷启动兜底：从历史里没有作者信息时，从启用源拉取榜单/分类 TopN。
+  static Future<List<RecommendItem>> fallbackRanking({
+    int max = 8,
+    RecommendationMedia media = RecommendationMedia.all,
+  }) async {
+    if (!await RecommendationFeedbackStore.isEnabled()) return const [];
+    final blockedWorks = await RecommendationFeedbackStore.blockedWorks();
+    final blockedAuthors = await RecommendationFeedbackStore.blockedAuthors();
+    final sources = await _targets(media);
     final out = <RecommendItem>[];
-    for (final src in sources.take(2)) {
+    for (final src in sources) {
+      final ranking = src.ranking;
+      if (ranking == null) continue;
       try {
-        final items = await src.rank(1).timeout(const Duration(seconds: 8));
+        final items = await ranking().timeout(const Duration(seconds: 8));
         if (items.isEmpty) continue;
-        final picked = items.take(max).map((it) =>
-            RecommendItem(src.id, it, '来自 ${src.name} 热门榜', 0.0));
+        final picked = items.where((it) {
+          final key = '${src.id}/${it.id}';
+          return !blockedWorks.contains(key) &&
+              !blockedAuthors.contains((it.author ?? '').trim());
+        }).take(max).map((it) => RecommendItem(
+            src.id, it, '来自 ${src.name} 热门内容', 0.0, media: src.media));
         out.addAll(picked);
       } catch (_) {}
       if (out.length >= max) break;

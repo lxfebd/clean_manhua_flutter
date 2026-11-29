@@ -1,5 +1,61 @@
 part of 'unified_search_page.dart';
 
+/// P2-22：同一作品的来源聚合卡。
+///
+/// 只合并展示；点某个来源时仍打开该来源自己的条目，
+/// 章节、收藏与阅读进度不会跨源继承。
+class _WorkResultGroup extends StatelessWidget {
+  final WorkGroup group;
+  final ValueChanged<WorkCandidate> onSelect;
+  const _WorkResultGroup({required this.group, required this.onSelect});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(R.card),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            group.title,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${group.author.isEmpty ? '作者未知' : group.author} · '
+            '${group.candidates.length} 个来源',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final candidate in group.candidates)
+                FilledButton.tonal(
+                  onPressed: () => onSelect(candidate),
+                  child: Text(candidate.result.sourceName),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
 class _SourceResultGroup extends StatelessWidget {
   final SourceResult result;
   final ValueChanged<ComicItem> onTap;

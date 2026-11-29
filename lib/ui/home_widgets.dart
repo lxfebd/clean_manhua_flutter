@@ -1050,7 +1050,16 @@ class _EmptyState extends StatelessWidget {
 class _RecommendCard extends StatelessWidget {
   final List<RecommendItem> items;
   final ValueChanged<RecommendItem> onOpen;
-  const _RecommendCard({required this.items, required this.onOpen});
+  final ValueChanged<RecommendItem> onNotInterested;
+  final ValueChanged<RecommendItem> onReduceAuthor;
+  final VoidCallback onOpenSettings;
+  const _RecommendCard({
+    required this.items,
+    required this.onOpen,
+    required this.onNotInterested,
+    required this.onReduceAuthor,
+    required this.onOpenSettings,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1068,12 +1077,23 @@ class _RecommendCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '猜你喜欢',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '猜你喜欢',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurface,
+                      ),
                 ),
+              ),
+              IconButton(
+                tooltip: '推荐设置',
+                onPressed: onOpenSettings,
+                icon: const Icon(Icons.tune_rounded, size: 20),
+              ),
+            ],
           ),
           const SizedBox(height: 4),
           Text(
@@ -1146,6 +1166,33 @@ class _RecommendCard extends StatelessWidget {
                   width: 96,
                   child: GestureDetector(
                     onTap: () => onOpen(r),
+                    onLongPress: () {
+                      showModalBottomSheet<void>(
+                        context: context,
+                        builder: (ctx) => SafeArea(
+                          child: Wrap(children: [
+                            ListTile(
+                              leading: const Icon(Icons.block_rounded),
+                              title: const Text('不感兴趣'),
+                              subtitle: const Text('以后不再推荐这部作品'),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                onNotInterested(r);
+                              },
+                            ),
+                            ListTile(
+                              leading: const Icon(Icons.person_off_rounded),
+                              title: const Text('减少此作者'),
+                              subtitle: const Text('以后减少推荐该作者的作品'),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                onReduceAuthor(r);
+                              },
+                            ),
+                          ]),
+                        ),
+                      );
+                    },
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1167,6 +1214,136 @@ class _RecommendCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// P2-23：推荐设置。开关、媒介过滤与负反馈撤销全部本地完成。
+class _RecommendationSettingsSheet extends StatefulWidget {
+  final RecommendationMedia media;
+  final ValueChanged<RecommendationMedia> onMediaChanged;
+  final VoidCallback onChanged;
+  const _RecommendationSettingsSheet({
+    required this.media,
+    required this.onMediaChanged,
+    required this.onChanged,
+  });
+
+  @override
+  State<_RecommendationSettingsSheet> createState() =>
+      _RecommendationSettingsSheetState();
+}
+
+class _RecommendationSettingsSheetState
+    extends State<_RecommendationSettingsSheet> {
+  bool _enabled = true;
+  late RecommendationMedia _media;
+  Set<String> _works = {};
+  Set<String> _authors = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _media = widget.media;
+    _load();
+  }
+
+  Future<void> _load() async {
+    final enabled = await RecommendationFeedbackStore.isEnabled();
+    final works = await RecommendationFeedbackStore.blockedWorks();
+    final authors = await RecommendationFeedbackStore.blockedAuthors();
+    if (!mounted) return;
+    setState(() {
+      _enabled = enabled;
+      _works = works;
+      _authors = authors;
+    });
+  }
+
+  String _mediaLabel(RecommendationMedia m) => switch (m) {
+        RecommendationMedia.all => '全部',
+        RecommendationMedia.comic => '漫画',
+        RecommendationMedia.video => '动漫',
+        RecommendationMedia.novel => '小说',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('推荐设置', style: Theme.of(context).textTheme.titleLarge),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('启用本地推荐'),
+              subtitle: const Text('关闭后不再发起推荐搜索'),
+              value: _enabled,
+              onChanged: (v) async {
+                setState(() => _enabled = v);
+                await RecommendationFeedbackStore.setEnabled(v);
+                widget.onChanged();
+              },
+            ),
+            const SizedBox(height: 4),
+            Text('推荐媒介', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final m in RecommendationMedia.values)
+                  ChoiceChip(
+                    label: Text(_mediaLabel(m)),
+                    selected: _media == m,
+                    onSelected: (_) {
+                      setState(() => _media = m);
+                      widget.onMediaChanged(m);
+                    },
+                  ),
+              ],
+            ),
+            if (_works.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text('不感兴趣的作品', style: Theme.of(context).textTheme.labelLarge),
+              for (final key in _works)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(key),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await RecommendationFeedbackStore.unblockWork(key);
+                      await _load();
+                      widget.onChanged();
+                    },
+                    child: const Text('撤销'),
+                  ),
+                ),
+            ],
+            if (_authors.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('减少推荐的作者', style: Theme.of(context).textTheme.labelLarge),
+              for (final author in _authors)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(author),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await RecommendationFeedbackStore.unblockAuthor(author);
+                      await _load();
+                      widget.onChanged();
+                    },
+                    child: const Text('撤销'),
+                  ),
+                ),
+            ],
+          ],
+        ),
       ),
     );
   }

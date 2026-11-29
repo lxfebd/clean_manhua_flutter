@@ -8,6 +8,9 @@ import '../net/local_store.dart';
 import '../sources/comic_source.dart';
 import '../sources/source_manager.dart';
 import '../utils/local_recommender.dart';
+import '../utils/recommendation_feedback_store.dart';
+import 'novel_detail_page.dart';
+import 'episode_list_page.dart';
 import 'detail_page.dart';
 import 'home_feed_paging.dart';
 import 'responsive.dart';
@@ -90,20 +93,47 @@ class HomePageState extends State<HomePage> {
     }
   }
 
+  RecommendationMedia _recommendMedia = RecommendationMedia.all;
+
   /// 猜你喜欢：基于本地阅读历史的纯本地推荐，失败静默（不给空态打扰）。
   Future<void> _loadRecommends() async {
     try {
+      final enabled = await RecommendationFeedbackStore.isEnabled();
+      if (!enabled) {
+        if (mounted) setState(() => _recommends = []);
+        return;
+      }
       final history = await LocalStore.history();
-      final recs = await LocalRecommender.recommend(history: history);
-      final items =
-          recs.isNotEmpty ? recs : await LocalRecommender.fallbackRanking();
-      if (mounted && items.isNotEmpty) setState(() => _recommends = items);
+      final recs = await LocalRecommender.recommend(
+          history: history, media: _recommendMedia);
+      final items = recs.isNotEmpty
+          ? recs
+          : await LocalRecommender.fallbackRanking(media: _recommendMedia);
+      if (mounted) setState(() => _recommends = items);
     } catch (e) {
       ErrorLogger.instance.warn('loadRecommends failed: $e');
     }
   }
 
   void _openRecommend(RecommendItem r) {
+    if (r.media == 'novel') {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => NovelDetailPage(
+            sourceId: r.sourceId,
+            novelId: r.item.id,
+            name: r.item.name,
+            pic: r.item.pic,
+          ),
+        ),
+      );
+      return;
+    }
+    if (r.media == 'video') {
+      _openVideoRecommend(r);
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -113,6 +143,58 @@ class HomePageState extends State<HomePage> {
           name: r.item.name,
           pic: r.item.pic,
         ),
+      ),
+    );
+  }
+
+  Future<void> _openVideoRecommend(RecommendItem r) async {
+    final source = SourceManager.videoById(r.sourceId);
+    if (source == null) return;
+    try {
+      final detail = await source.detail(r.item.id);
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => EpisodeListPage(source: source, detail: detail),
+        ),
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(context, '加载动漫详情失败，请重试');
+    }
+  }
+
+  Future<void> _notInterested(RecommendItem r) async {
+    await RecommendationFeedbackStore.blockWork(r.sourceId, r.item.id);
+    if (mounted) AppToast.info(context, '已减少推荐《${r.item.name}》，可在推荐设置里撤销');
+    await _loadRecommends();
+  }
+
+  Future<void> _reduceAuthor(RecommendItem r) async {
+    final author = (r.item.author ?? '').trim();
+    if (author.isEmpty) {
+      if (mounted) AppToast.info(context, '这部作品没有作者信息，已按「不感兴趣」处理');
+      await _notInterested(r);
+      return;
+    }
+    await RecommendationFeedbackStore.blockAuthor(author);
+    if (mounted) AppToast.info(context, '已减少推荐 $author 的作品，可在推荐设置里撤销');
+    await _loadRecommends();
+  }
+
+  /// 推荐设置：开关、媒介过滤与负反馈撤销。
+  Future<void> _showRecommendationSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => _RecommendationSettingsSheet(
+        media: _recommendMedia,
+        onMediaChanged: (m) {
+          setState(() => _recommendMedia = m);
+          _loadRecommends();
+        },
+        onChanged: _loadRecommends,
       ),
     );
   }
@@ -428,7 +510,13 @@ class HomePageState extends State<HomePage> {
               padding: EdgeInsets.symmetric(
                   horizontal: Responsive.pagePadding(context)),
               child:
-                  _RecommendCard(items: _recommends, onOpen: _openRecommend),
+                  _RecommendCard(
+                    items: _recommends,
+                    onOpen: _openRecommend,
+                    onNotInterested: _notInterested,
+                    onReduceAuthor: _reduceAuthor,
+                    onOpenSettings: _showRecommendationSettings,
+                  ),
             ),
           ),
         // 列表区
