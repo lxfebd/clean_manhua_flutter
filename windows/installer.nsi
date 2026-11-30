@@ -26,6 +26,10 @@
 ;     失败保留旧版；手动模式不清理（用户可能选了别的目录）
 ; ============================================================
 
+# Unicode 必须在任何页面/数据生成命令之前；放到 MUI_PAGE 后会被 NSIS
+# 拒绝：Can't change target charset after data already got compressed。
+Unicode true
+
 ; ---- 压缩：必须在任何产生数据的命令（含 MUI 页面宏）之前 ----------------
 SetCompressor /SOLID lzma
 
@@ -62,7 +66,6 @@ OutFile "xingmanxia-windows-${APP_VERSION}-setup.exe"
 ; 用户级安装目录，无需管理员权限，静默更新不会被 UAC 卡住
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_DIR}"
 RequestExecutionLevel user
-Unicode true
 SetOverwrite on
 
 ; ---- 安装 ----------------------------------------------------------------
@@ -88,6 +91,11 @@ Section "Install"
       SetErrorLevel 1
       Abort
     f1_staged:
+
+    ; 离开新版暂存目录！SetOutPath 会把安装器当前目录切到 .new；
+    ; Windows 不允许 Rename 当前工作目录，否则新版 → 正式目录必失败（退出码 3），
+    ; 只留下一个 .new，用户看到的就是「下载完了但没有然后」。
+    SetOutPath "$TEMP"
 
     ; 把旧安装目录改名为 .old 留作备份。目录改名若失败 → 旧 exe 仍被占用，
     ; 说明旧进程还没真正退出；此时不动任何东西、保留旧版。

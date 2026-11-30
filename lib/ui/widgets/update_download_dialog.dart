@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../net/update_download_manager.dart';
@@ -115,7 +116,9 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
             borderRadius: BorderRadius.circular(
                 StyleTokens.sheetRadiusOr(context, 14))),
         title: Text(
-          done
+          _state.installFailed
+              ? '安装未完成'
+              : done
               ? '下载完成'
               : failed
               ? '下载失败'
@@ -191,12 +194,14 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
     );
   }
 
-  /// 下载完成后的提示，按真实安装行为区分：Android 拉系统安装器、
-  /// Windows 拿 exe 走 NSIS 静默安装（都会自动继续），
-  /// 其余情况（Windows zip / macOS dmg）需用户手动完成安装，
-  /// 文案应如实提示，避免「即将自动安装」的误导。
+  /// 下载完成后的提示，按真实安装行为区分：
+  /// Android 拉系统安装器；Windows 打开可见 NSIS 安装页；
+  /// Windows zip / macOS dmg 需用户手动完成安装。
   String _doneMessage() {
     if (UpdateDownloadManager.instance.willAutoInstall) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+        return '即将打开安装页面，请按提示完成升级';
+      }
       return '即将自动安装升级并重启，请稍候…';
     }
     return '安装包已就绪，请手动完成安装。';

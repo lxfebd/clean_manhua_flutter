@@ -56,4 +56,30 @@ void main() {
     expect(nsi.contains('\nUnicode true ——'), isFalse,
         reason: 'Unicode 必须是指令行，不能插进注释中间形成坏语法');
   });
+
+  test('静默切换目录前必须离开 .new，否则新版改名必失败', () {
+    final nsi = File('windows/installer.nsi').readAsStringSync();
+    final temp = nsi.indexOf(r'SetOutPath "$TEMP"');
+    final renameNew = nsi.indexOf(r'Rename "$INSTDIR.new" "$INSTDIR"');
+    expect(temp, greaterThan(0));
+    expect(renameNew, greaterThan(0));
+    expect(temp, lessThan(renameNew),
+        reason: '当前目录仍在 .new 时 Rename 必失败，退出码 3；这是用户看不到更新页面的真实根因之一');
+  });
+
+  test('Unicode 必须在任何页面/数据生成之前', () {
+    final nsi = File('windows/installer.nsi').readAsStringSync();
+    expect(nsi.indexOf('Unicode true'),
+        lessThan(nsi.indexOf('!insertmacro MUI_PAGE_WELCOME')),
+        reason: '字符集延迟到页面后会触发 NSIS 编译错误');
+  });
+
+  test('安装失败不再伪装成下载失败', () {
+    final mgr = File('lib/net/update_download_manager.dart').readAsStringSync();
+    expect(mgr.contains('final bool installFailed;'), isTrue);
+    final dialog = File('lib/ui/widgets/update_download_dialog.dart')
+        .readAsStringSync();
+    expect(dialog.contains('安装未完成'), isTrue);
+    expect(dialog.contains('即将打开安装页面，请按提示完成升级'), isTrue);
+  });
 }

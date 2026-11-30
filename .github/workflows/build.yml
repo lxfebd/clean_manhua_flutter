@@ -688,22 +688,51 @@ jobs:
             --repo "${{ github.repository }}" --pattern "*setup.exe" --clobber
           ls -la
 
-      - name: Silent install and launch smoke
+      # P2-26/P2-08：新增「全新安装 + 已装升级」两条路径。
+      # 只测「能装上」会漏掉真实事故：静默升级时安装器没离开 .new 目录，
+      # Rename 失败、新版永远进不了正式目录，下载完成页面对用户就是死的。
+      - name: Fresh install, launch, then in-place upgrade smoke
         shell: pwsh
         run: |
           $installer = (Get-ChildItem C:\smoke\*setup.exe | Select-Object -First 1).FullName
           if (-not $installer) { throw "找不到 setup.exe" }
-          $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "NSIS 静默安装失败：$($p.ExitCode)" }
+          $target = "$env:RUNNER_TEMP\xm-smoke-install"
 
-          $app = "$env:LOCALAPPDATA\Programs\XingManXia\xingmanxia.exe"
-          if (-not (Test-Path $app)) { throw "安装后找不到 $app" }
+          # 1) 全新安装
+          Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $installer -ArgumentList '/S',"/D=$target" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "全新静默安装失败：$($p.ExitCode)" }
+          $app = "$target\xingmanxia.exe"
+          if (-not (Test-Path $app)) { throw "全新安装后找不到 $app" }
+          if (Test-Path "$target.new") { throw "全新安装后仍留下 $target.new" }
           $size = (Get-Item $app).Length
+
+          # 2) 启动并存活
           $proc = Start-Process -FilePath $app -PassThru
           Start-Sleep -Seconds 20
           if ($proc.HasExited) {
             throw "应用启动后 20 秒内退出，ExitCode=$($proc.ExitCode)"
           }
+          Get-Process xingmanxia -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+
+          # 3) 原地升级（同一安装目录，不删旧版本）
+          $u = Start-Process -FilePath $installer -ArgumentList '/S',"/D=$target" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "静默升级失败：$($u.ExitCode)" }
+          if (-not (Test-Path $app)) { throw "升级后安装目录丢失" }
+          if ((Test-Path "$target.new") -or (Test-Path "$target.old")) {
+            throw "升级后仍留下 .new/.old 暂存目录"
+          }
+
+          # 4) 升级后再次启动并存活
+          $proc2 = Start-Process -FilePath $app -PassThru
+          Start-Sleep -Seconds 15
+          if ($proc2.HasExited) {
+            throw "升级后应用启动 15 秒内退出，ExitCode=$($proc2.ExitCode)"
+          }
+          Get-Process xingmanxia -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
 
           {
             "## Windows 安装烟测"
@@ -711,6 +740,7 @@ jobs:
             "- 安装包：$([IO.Path]::GetFileName($installer))"
             "- 安装路径：$app"
             "- exe 大小：$size 字节"
-            "- 结果：静默安装成功，启动后存活 20 秒（未提前退出）"
+            "- 结果：全新安装成功，未留 .new"
+            "- 结果：原地升级成功，未留 .new/.old"
+            "- 结果：安装后与升级后启动均存活"
           } >> $env:GITHUB_STEP_SUMMARY
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

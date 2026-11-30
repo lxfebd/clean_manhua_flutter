@@ -253,6 +253,9 @@ void main() {
       expect(yml.contains('windows-smoke:'), isTrue);
       expect(yml.contains("ArgumentList '/S'"), isTrue);
       expect(yml.contains('Start-Sleep -Seconds 20'), isTrue);
+      expect(yml.contains('Fresh install, launch, then in-place upgrade smoke'), isTrue,
+          reason: '必须同时测全新安装和原地升级，静默 .new 改名失败就是这样漏掉的');
+      expect(yml.contains('Test-Path "\$target.new"'), isTrue);
       final readme = read('README.md');
       expect(readme.contains('正式支持：Windows / Android（含平板）'), isTrue);
       expect(readme.contains('不做持续发布验证、不承诺可用性'), isTrue);

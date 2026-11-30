@@ -18,12 +18,17 @@ class UpdateDownloadState {
   final String speed;
   final bool done;
   final String? error;
+
+  /// 下载已完成，但安装器启动/安装阶段失败。
+  /// 让 UI 不再把这类错误误标成「下载失败」。
+  final bool installFailed;
   const UpdateDownloadState({
     this.received = 0,
     this.total = 0,
     this.speed = '',
     this.done = false,
     this.error,
+    this.installFailed = false,
   });
 
   double get progress => total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
@@ -446,7 +451,10 @@ class UpdateDownloadManager {
       await UpdateChecker.installApk(path);
     } catch (e) {
       ErrorLogger.instance.warn('apk install failed: $e');
-      _state = UpdateDownloadState(error: '自动安装失败，可到文件管理器手动安装');
+      _state = UpdateDownloadState(
+        error: '自动安装失败，可到文件管理器手动安装',
+        installFailed: true,
+      );
       _stateCtrl.add(_state);
       _notifyInstall(path);
       _running = false;
@@ -510,13 +518,17 @@ class UpdateDownloadManager {
         _state = UpdateDownloadState(
           error: '安装器未能打开（退出码 $earlyExit）。'
               '可到下载目录双击安装包，或允许 Windows 运行此应用后重试',
+          installFailed: true,
         );
         _stateCtrl.add(_state);
         _notifyInstall(installer);
         return;
       }
     } catch (e) {
-      _state = UpdateDownloadState(error: '安装器启动失败：$e（可双击安装包手动安装）');
+      _state = UpdateDownloadState(
+        error: '安装器启动失败：$e（可双击安装包手动安装）',
+        installFailed: true,
+      );
       _stateCtrl.add(_state);
       _notifyInstall(installer);
       return;
